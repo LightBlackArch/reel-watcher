@@ -1,0 +1,63 @@
+name: test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+env:
+  REEL_WATCHER_REF: ${{ github.sha }}
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install like a user
+        shell: powershell
+        run: irm "https://raw.githubusercontent.com/${{ github.repository }}/$env:REEL_WATCHER_REF/install.ps1" | iex
+      - name: Start from the desktop icon
+        shell: powershell
+        run: |
+          Start-Process (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Reel Watcher.lnk')
+          foreach ($i in 1..60) { if (Test-Path "$HOME\.local\share\reel-watcher\chrome\Default") { 'started'; exit 0 }; Start-Sleep 1 }
+          throw 'did not start'
+      - name: Fake chat
+        shell: powershell
+        run: '& "$HOME\.local\bin\uv.exe" run --script test_watch.py'
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install like a user
+        run: curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/$REEL_WATCHER_REF/install.sh" | sh
+      - name: Start from the app icon
+        run: |
+          open "$HOME/Applications/Reel Watcher.app"
+          for i in $(seq 60); do [ -d "$HOME/.local/share/reel-watcher/chrome/Default" ] && echo started && exit 0; sleep 1; done
+          echo "did not start"; exit 1
+      - name: Fake chat
+        run: PATH="$HOME/.local/bin:$PATH" uv run --script test_watch.py
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "archlinux:latest", "fedora:latest"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: A normal user with sudo, like on a fresh desktop
+        run: |
+          if command -v apt-get; then apt-get update -q; apt-get install -yq sudo wget ca-certificates xvfb
+          elif command -v pacman; then pacman -Syu --noconfirm sudo xorg-server-xvfb
+          else dnf install -yq sudo curl xorg-x11-server-Xvfb; fi
+          useradd -m me; echo "me ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+      - uses: actions/checkout@v4
+      - name: Install like a user
+        run: |
+          u="https://raw.githubusercontent.com/${{ github.repository }}/$REEL_WATCHER_REF/install.sh"
+          sudo -u me -H env CI=1 REEL_WATCHER_REF="$REEL_WATCHER_REF" sh -c "(curl -fsSL $u || wget -qO- $u) | sh"
+          test -s /home/me/.local/share/applications/reel-watcher.desktop
+      - name: Fake chat
+        run: |
+          cp -r . /home/me/src; chown -R me /home/me/src; cd /home/me/src
+          sudo -u me -H sh -c 'PATH="$HOME/.local/bin:$PATH" uv run --script test_watch.py'

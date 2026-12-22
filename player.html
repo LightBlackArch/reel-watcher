@@ -1,0 +1,102 @@
+<!doctype html><meta charset=utf-8><title>Reel Watcher</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color:#eee;font:18px system-ui,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0 0 64px 0}
+#stage video,#stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#stage .next{visibility:hidden}
+#side{position:fixed;right:20px;top:50%;transform:translateY(-50%);text-align:center;color:#aaa;font-size:14px}
+#side input{display:block;width:84px;margin-top:6px;padding:8px;font-size:22px;text-align:center}
+input,textarea{background:#161616;color:#fff;border:1px solid #444;border-radius:8px;font:inherit}
+input:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid #6af;outline-offset:1px}
+#info{position:fixed;left:20px;top:16px;color:#bbb;font-size:15px;text-shadow:0 0 4px #000}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:8px}
+#answer{display:block;width:100%;min-height:48px;max-height:40vh;padding:11px 16px;line-height:24px;resize:none;field-sizing:content}
+#note{position:fixed;left:50%;bottom:80px;transform:translateX(-50%);padding:10px 16px;border-radius:8px;background:#222;max-width:80vw}
+#note.bad{background:#8b1a1a}
+#msg{position:fixed;inset:0 0 64px 0;display:flex;align-items:center;justify-content:center;font-size:28px;text-align:center;white-space:pre-line;padding:40px}
+#pick{position:fixed;inset:0;overflow:auto;padding:6vh 20px;background:#000}
+#pick>div{max-width:520px;margin:auto}
+#pick button{display:block;width:100%;text-align:left;padding:14px 16px;margin:8px 0;background:#161616;color:#fff;border:1px solid #333;border-radius:8px;font:inherit;cursor:pointer}
+#pick button:hover{background:#262626}
+#pick button.none{opacity:.5}
+#pick b{float:right;color:#8f8;font-weight:600}
+#note{z-index:5}
+#pick small{color:#999;margin-left:8px}
+#pick label{color:#bbb}#pick #days{width:70px;padding:6px;text-align:center;margin:0 6px}
+[hidden]{display:none!important}
+</style>
+<div id=stage></div>
+<div id=info></div>
+<label id=side hidden>speed<input id=speed type=number min=0.25 max=4 step=0.25></label>
+<div id=msg hidden></div>
+<div id=note role=status hidden></div>
+<div id=bar hidden><textarea id=answer rows=1 aria-label="Your answer" placeholder="type your answer, Enter sends it (empty = skip), Shift+Enter = new line, Shift+Up/Down = reel before/after, Space = pause" autocomplete=off></textarea></div>
+<div id=pick><div><h1>Whose reels?</h1><label>Unanswered ones from the last<input id=days type=number min=1 max=60>days</label><div id=list>Opening Instagram...</div></div></div>
+<script>
+const $=i=>document.getElementById(i);
+let queue=[],past=[],how={},drafts={},media={},slide=0,speed=1,loading=true,loaded='Opening the chat...',who='',noteTimer;
+const cur=()=>queue[0];
+function note(t,bad){$('note').textContent=t;$('note').className=bad?'bad':'';$('note').hidden=!t;clearTimeout(noteTimer);if(t)noteTimer=setTimeout(()=>$('note').hidden=true,bad?12000:4000)}
+function setSpeed(v){v=Math.min(4,Math.max(.25,+v||1));speed=v;for(const e of document.querySelectorAll('video')){e.defaultPlaybackRate=v;e.playbackRate=v}}
+function el(s,cls){let e;if(s.video){e=document.createElement('video');e.loop=true;e.playsInline=true;e.preload='auto';e.src=s.video;e.defaultPlaybackRate=speed;e.playbackRate=speed}
+  else{e=document.createElement('img');e.alt='';e.src=s.image}
+  e.className=cls;return e}
+async function get(q){return media[q.id]=media[q.id]||pyMedia(q.code).catch(()=>({error:'failed'}))}
+function counter(m){const q=cur();$('info').textContent=q?`${who}  ·  ${[...past,...queue].filter(x=>!how[x.id]).length} left  ·  ${new Date(q.t).toLocaleString([], {weekday:'short',hour:'2-digit',minute:'2-digit'})}${how[q.id]?'  ·  '+how[q.id]:''}${m&&m.by?'  ·  @'+m.by:''}${m&&m.slides&&m.slides.length>1?`  ·  ${slide+1}/${m.slides.length} (arrow keys)`:''}`:who}
+async function render(){
+  const q=cur(),stage=$('stage');
+  if(!q){stage.replaceChildren();counter();$('msg').hidden=false;$('msg').textContent=loaded;return}
+  const m=await get(q); if(cur()!==q)return;
+  counter(m);
+  if(m.error){stage.replaceChildren();$('msg').hidden=false;$('msg').textContent="Instagram won't show this one (deleted or private).\nEnter skips it, or type an answer anyway.";}
+  else{
+    $('msg').hidden=true;
+    const s=m.slides[slide],url=s.video||s.image;
+    let e=[...stage.children].find(x=>x.src===url);const fresh=!e||e.className==='next'; if(!e){e=el(s,'');stage.append(e)}
+    e.className='';for(const x of [...stage.children])if(x!==e)x.remove();
+    if(e.play&&fresh){e.muted=false;e.onerror=()=>note('This video failed to load',true);e.play().catch(()=>{})}
+  }
+  const n=queue[1]; if(n){const nm=await get(n); if(cur()===q&&nm.slides&&!document.querySelector('.next')){const e=el(nm.slides[0],'next');$('stage').append(e)}}
+}
+// past = reels already gone by, the last one is the one just before the reel on screen
+function show(){slide=0;$('answer').value=cur()&&drafts[cur().id]||'';render()}
+function next(){const q=queue.shift();past.push(q);delete media[q.id];show()}
+function go(back){
+  const q=cur();if(!q)return;
+  if(back?!past.length:queue.length<2)return note(back?'This is the first one.':'This is the last one.');
+  drafts[q.id]=$('answer').value;
+  if(back){delete media[q.id];queue.unshift(past.pop());show()}else next()}
+$('answer').addEventListener('keydown',e=>{
+  if(e.isComposing)return;
+  const q=cur();
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!q||e.repeat)return;const t=$('answer').value.trim();delete drafts[q.id];if(t||!how[q.id]){how[q.id]=t?'answered':'skipped';pyAnswer(q,t)}next();if(!cur())pick(`That was the last one from ${who}.`)}
+  else if(!$('answer').value&&(e.key==='ArrowRight'||e.key==='ArrowLeft')&&q&&media[q.id])Promise.resolve(media[q.id]).then(m=>{if(!m.slides||cur()!==q)return;const n=slide+(e.key==='ArrowRight'?1:-1);if(n>=0&&n<m.slides.length){slide=n;render()}});
+});
+$('speed').addEventListener('input',()=>{if(+$('speed').value>=.25){setSpeed($('speed').value);pySet('speed',speed)}});
+$('speed').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();$('answer').focus()}});
+$('speed').addEventListener('change',()=>{$('speed').value=speed});
+function toggle(){const v=document.querySelector('#stage video:not(.next)');if(v)v.paused?v.play():v.pause()}
+$('stage').addEventListener('click',()=>{toggle();$('answer').focus()});
+// Space pauses as long as nothing is typed yet
+document.addEventListener('keydown',e=>{if(e.key===' '&&!e.isComposing&&$('pick').hidden&&e.target!==$('speed')&&!$('answer').value){e.preventDefault();if(!e.repeat)toggle()}});
+// called from watch.py
+const day=t=>new Date(t).toLocaleString([], {weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+window.rwLoading=t=>{if(!loading)return;loaded='Looking through the chat...'+(t?`\nback to ${day(t)}`:'');if(!cur())render()};
+function pick(why){pyStop();queue=[];past=[];$('stage').replaceChildren();$('pick').hidden=false;$('list').textContent='';shown='';if(why)note(why);pyFriends().then(showList)}
+setInterval(()=>{if(!$('pick').hidden&&ready)pyFriends().then(showList)},4000);
+$('days').addEventListener('change',()=>pySet('days',Math.min(60,Math.max(1,+$('days').value||3))).then(pyFriends).then(showList));
+document.addEventListener('keydown',e=>{if(e.shiftKey&&(e.key==='ArrowUp'||e.key==='ArrowDown')&&$('pick').hidden){e.preventDefault();go(e.key==='ArrowUp')}
+  if(e.key==='Escape'&&e.target!==$('speed')&&$('pick').hidden)pick()});
+window.rwFriends=(list,cfg)=>{$('days').value=cfg.days;$('speed').value=cfg.speed;setSpeed(cfg.speed);ready=true;showList(list)};
+let ready=false,shown='';
+function showList(list){if(!list||$('pick').hidden)return;const sig=JSON.stringify(list.map(f=>[f.key,f.name,f.waiting,f.known]));if(sig===shown)return;shown=sig;$('list').replaceChildren(...list.map(f=>{const b=document.createElement('button');b.textContent=f.name;const s=document.createElement('small');s.textContent=f.username;b.append(s);b.className=f.waiting||!f.known?'':'none';if(f.waiting){const n=document.createElement('b');n.textContent=f.waiting+(f.known?'':'+')+' to watch';b.append(n)}b.onclick=()=>{who=f.name;queue=[];past=[];how={};drafts={};media={};slide=0;loading=true;loaded='Opening the chat...';$('answer').value='';$('pick').hidden=true;$('bar').hidden=$('side').hidden=false;$('answer').focus();render();pyStart(f.key,Math.min(60,Math.max(1,+$('days').value||3)))};return b}));if(!list.length)$('list').textContent='No chats found.'}
+window.rwAdd=(items,complete,oldest)=>{if(!$('pick').hidden)return;if(loading&&!complete)note(`Instagram only loaded this chat back to ${day(oldest)}. Pick it again to retry.`,true);
+for(const i of items)if(i.draft)drafts[i.id]=i.draft;const have=new Set([...past,...queue].map(q=>q.id));const add=items.filter(i=>!have.has(i.id));const was=cur();queue.push(...add);const first=loading;loading=false;if(!cur()){if(first)pick(complete?`Nothing to answer from ${who}.`:'');return}if(!was)$('answer').value=drafts[cur().id]||'';if(!was||queue.length-add.length<2)render();else Promise.resolve(media[was.id]).then(counter)};
+window.rwFailed=(q,text,why)=>{if(!$('pick').hidden||loading){note(`Not sent: "${text}" (${why}). Pick that chat again, your text is still there.`,true);return}delete how[q.id];past=past.filter(x=>x.id!==q.id);if(queue.some(x=>x.id===q.id)){if(cur().id!==q.id)drafts[q.id]=text;else if(!$('answer').value)$('answer').value=text;note(`Not sent: "${text}" (${why}).`,true);return}
+  drafts[q.id]=text;queue.splice(cur()?1:0,0,q);document.querySelector('.next')?.remove();note(`Not sent: ${why}. That reel comes back next with your text.`,true);if(queue.length===1)$('answer').value=text;render()};
+// answered somewhere else (phone): no need to show those anymore
+window.rwGone=ids=>{for(const i of ids)how[i]='answered';const q=cur();queue=queue.filter(x=>x===q||!ids.includes(x.id));document.querySelector('.next')?.remove();if(q)render()};
+window.rwNote=note;
+window.rwFatal=t=>{$('pick').hidden=true;$('msg').hidden=false;$('msg').textContent=t};
+</script>
