@@ -23,6 +23,16 @@ main() {
   uv=$(command -v uv) || { say "uv did not install, see https://docs.astral.sh/uv"; exit 1; }
   "$uv" sync --script "$app/watch.py"
 
+  # a small library the browser driver needs, missing on some fresh systems
+  if [ "$(uname)" = Linux ] && ! PATH=$PATH:/sbin:/usr/sbin ldconfig -p | grep -q libatomic.so.1; then
+    say "Installing libatomic (it may ask for your password)"
+    if has apt-get; then sudo apt-get update -q && sudo apt-get install -y libatomic1
+    elif has dnf; then sudo dnf install -y libatomic
+    elif has zypper; then sudo zypper --non-interactive install libatomic1
+    elif has pacman; then sudo pacman -S --needed --noconfirm libatomic
+    fi || true
+  fi
+
   if ! has_browser; then
     say "Installing a browser (it may ask for your password)"
     if [ "$(uname)" = Darwin ] || has apt-get; then "$uv" run --no-project --with playwright playwright install chrome
