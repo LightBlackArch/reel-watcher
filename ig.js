@@ -157,6 +157,72 @@ window.__rw = window.__rw || (() => {
     }
     return null;
   }
+  // Fast way to open the reply box, without scrolling to the message: Instagram keeps the open reply in one piece of page state.
+  // learnReply() remembers that place and what it looks like after a normal click, openReply() fills in another message.
+  let setReply = null;
+  const made = {}, kind = r => r.content_type + '/' + (deref(r.content) || {}).__typename;
+  function learnReply() {
+    const c = cancelButton();
+    let reply = null;
+    for (let f = c && fib(c), n = 0; f && n < 150; f = f.return, n++) {
+      if (!reply && f.memoizedProps && f.memoizedProps.reply && f.memoizedProps.reply.message) reply = f.memoizedProps.reply;
+      if (!reply || !f.type || typeof f.type === 'string') continue;
+      for (let h = f.memoizedState, i = 0; h && typeof h === 'object' && 'next' in h && i < 60; h = h.next, i++)
+        if (h.memoizedState === reply && h.queue && h.queue.dispatch) {
+          setReply = h.queue.dispatch;
+          made[kind(src().get(reply.message.__id))] = reply;
+          return true;
+        }
+    }
+    return false;
+  }
+  function remake(like, r) {
+    const out = {};
+    for (const [k, v] of Object.entries(like)) {
+      const w = r[k];
+      if (k === '__id') out[k] = r.__id;
+      else if (k.startsWith('__') && k !== '__typename') out[k] = v;
+      else if (w && w.__ref && v && typeof v === 'object') out[k] = remake(v, deref(w));
+      else if ((w && typeof w === 'object') || (w === undefined && v)) throw Error('unknown shape');
+      else out[k] = w === undefined ? v : w;
+    }
+    return out;
+  }
+  const byId = id => records('SlideMessage').find(r => r.message_id === id);
+  function openReply({id, pack}) {
+    try {
+      if (!setReply) return false;
+      if (pack) {
+        const s = src(), owner = Object.values(made)[0].message.__fragmentOwner;
+        for (const [k, r] of Object.entries(pack.recs)) if (!s.get(k)) s.set(k, r);
+        setReply(JSON.parse(JSON.stringify(pack.reply), (k, v) => k === '__fragmentOwner' ? owner : v));
+        return true;
+      }
+      const r = byId(id), like = r && made[kind(r)];
+      if (!like) return false;
+      setReply({...like, message: remake(like.message, r)});
+      return true;
+    } catch (e) { return false; } // the normal click does it then
+  }
+  // For many answers in a long chat: every open reply redraws all loaded messages (2 seconds at 700). So pack() notes down
+  // what openReply() needs to know about these reels, and then it works in a freshly loaded, short chat too. null = not possible
+  const unknownKinds = ids => { const k = {}; for (const id of ids) { const r = byId(id); if (r && !made[kind(r)]) k[kind(r)] = id; } return Object.values(k); };
+  function pack(ids) {
+    try {
+      const all = new Map(records('SlideMessage').map(r => [r.message_id, r])), out = {};
+      for (const id of ids) {
+        const r = all.get(id), like = made[kind(r)], recs = {}, todo = [r.__id];
+        while (todo.length && Object.keys(recs).length < 40) {
+          const k = todo.shift(), x = !recs[k] && src().get(k);
+          if (!x) continue;
+          recs[k] = x;
+          for (const v of Object.values(x)) if (v && v.__ref) todo.push(v.__ref);
+        }
+        out[id] = JSON.parse(JSON.stringify({reply: {...like, message: remake(like.message, r)}, recs}, (k, v) => k === '__fragmentOwner' ? 1 : v));
+      }
+      return out;
+    } catch (e) { return null; }
+  }
   const composer = () => [...document.querySelectorAll('[role=textbox][contenteditable=true]')].pop();
   const composerText = () => { const c = composer(); return c ? c.innerText.replace(/\u200b/g, '').trim() : null; };
   const flat = s => s.replace(/\s+/g, ' ').trim(); // line breaks may be stored a bit differently
@@ -184,7 +250,7 @@ window.__rw = window.__rw || (() => {
     return {by: it.user && it.user.username || '', slides: (it.carousel_media || [it]).map(slide)};
   }
 
-  return {ready: () => !!src() && records('XFBIGDirectViewerThread').length > 0, friends, messages, unanswered, answered, loadBack, oldest, show, replyButton, pressReply, replyingTo,
+  return {ready: () => !!src() && records('XFBIGDirectViewerThread').length > 0, friends, messages, unanswered, answered, loadBack, oldest, show, replyButton, pressReply, replyingTo, learnReply, openReply, unknownKinds, pack,
           cancel: () => { const c = cancelButton(); if (c) c.click(); },
           focusComposer: () => { const c = composer(); if (c) c.focus(); return !!c; },
           composerText, sent, replyIds: id => replies(id).map(m => m.id), media, threadKey};

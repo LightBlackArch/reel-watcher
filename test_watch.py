@@ -14,7 +14,7 @@ FAKE = r"""<!doctype html><title>fake</title><style>body{margin:0}#s{height:600p
 .r{flex:none;height:260px;position:relative}.c{width:200px;height:240px;background:#ccc}svg{position:absolute;left:220px;top:100px;width:20px;height:20px}.tall{height:920px}.tall svg{top:440px}</style>
 <a id=root>x</a><div id=s></div><div id=q></div><div id=box role=textbox contenteditable=true style="height:30px;width:800px"></div>
 <script>
-let tick=0;const now=Date.now(),H=3600e3,rec={},snd=[];
+let tick=0;const now=Date.now(),H=3600e3,rec={},snd=JSON.parse(sessionStorage.snd||'[]');sessionStorage.loads=1+(+sessionStorage.loads||0);
 rec.t={__typename:'XFBIGDirectViewerThread',thread_key:'111',thread_fbid:'F1',is_group:false,thread_title:'Sam',users:{__refs:['u']},last_activity_timestamp_ms:String(now)};
 rec.g={__typename:'XFBIGDirectViewerThread',thread_key:'222',thread_fbid:'F2',is_group:true,thread_title:'Group',users:{__refs:['u']}};
 rec.u={__typename:'XDTUserDict',username:'sam',interop_messaging_user_fbid:'THEM'};
@@ -22,16 +22,22 @@ function msg(id,by,ago,o={}){const k='m'+id;if(o.code){rec['x'+id]={__typename:'
  rec[k]={__typename:'SlideMessage',message_id:id,sender_fbid:by,timestamp_ms:String(now-ago*H+(ago?0:++tick)),thread_fbid:o.f||'F1',content:o.code?{__ref:'c'+id}:null,text_body:o.text||'',replied_to_message_id:o.r||null,client__send_status:'UNKNOWN'}}
 const older=()=>{msg('ancient','THEM',900,{code:'AAAAAAAAAA0'});msg('A','THEM',20,{code:'AAAAAAAAAAA'});msg('A2','THEM',19.9,{code:'AAAAAAAAAAH'});for(let i=0;i<60;i++)msg('f'+i,i%2?'ME':'THEM',18-i*.1,{text:'chat '+i});msg('B','THEM',19,{code:'AAAAAAAAAAB'});msg('b2','ME',18,{text:'lol',r:'B'})};
 msg('txt','THEM',5,{text:'hi'});msg('C','THEM',4,{code:'AAAAAAAAAAC',kind:'p'});msg('mine','ME',3,{code:'AAAAAAAAAAD'});msg('grp','THEM',3,{code:'AAAAAAAAAAE',f:'F2'});msg('D','THEM',2,{code:'AAAAAAAAAAF'});msg('E','THEM',1,{code:'AAAAAAAAAAG'});
-const env={getStore:()=>({getSource:()=>({getRecordIDs:()=>Object.keys(rec),get:i=>rec[i]&&Object.assign({__id:i},rec[i])})})};
+for(const i of sessionStorage.extra||'')msg(i,'THEM',0,{code:'AAAAAAAAAA'+i});
+snd.forEach(([r,text],i)=>msg('n'+(i+1),'ME',0,{text,r}));
+const env={getStore:()=>({getSource:()=>({getRecordIDs:()=>Object.keys(rec),get:i=>rec[i]&&Object.assign({__id:i},rec[i]),set:(i,r)=>{rec[i]=r}})})};
 const F=(e,p)=>{e.__reactFiber$x={memoizedProps:p,return:null}};F(root,{value:env});F(box,{});
-const s=document.getElementById('s');let reply=null;
+const s=document.getElementById('s');let reply=null,clicks=0,broken=false;
+// like Instagram: the open reply is React state somewhere above the box, set with a dispatch function
+function openBox(r){if(broken)return;const b=document.createElement('div');b.setAttribute('aria-label','Cancel reply');b.setAttribute('role','button');b.textContent='x';
+ if(!rec[r.message.__id]||rec[r.message.__id].message_id!==r.message.message_id||(r.message.content&&r.message.content.__id!=='c'+r.message.message_id))throw Error('mixed up reply');
+ reply=r.message.message_id;F(b,{reply:r});b.__reactFiber$x.return={type:function h(){},memoizedProps:{},memoizedState:{memoizedState:r,queue:{dispatch:openBox},next:null},return:null};b.onclick=()=>{reply=null;q.replaceChildren()};q.replaceChildren(b)}
 function draw(){s.replaceChildren(...Object.values(rec).filter(r=>r.message_id&&r.thread_fbid=='F1').sort((a,b)=>b.timestamp_ms-a.timestamp_ms).map(r=>{const d=document.createElement('div');d.className='r';const c=document.createElement('div');c.className='c';c.setAttribute('role','article');c.textContent=r.message_id;F(c,{messageId:r.message_id});d.dataset.id=r.message_id;if(r.message_id=='D'){d.classList.add('tall');c.style.height='900px'}c.style.visibility='';d.card=c;
- d.onmouseenter=()=>{const v=document.createElementNS('http://www.w3.org/2000/svg','svg');v.setAttribute('aria-label','Reply to message from sam');F(v,{messageId:r.message_id});v.addEventListener('click',()=>{reply=r.message_id;const b=document.createElement('div');b.setAttribute('aria-label','Cancel reply');b.setAttribute('role','button');b.textContent='x';F(b,{reply:{message:{__id:'m'+reply}}});b.onclick=()=>{reply=null;q.replaceChildren()};q.replaceChildren(b);s.scrollTop=0});d.append(v)};d.onmouseleave=()=>d.querySelector('svg')?.remove();return d}));mount()}
+ d.onmouseenter=()=>{const v=document.createElementNS('http://www.w3.org/2000/svg','svg');v.setAttribute('aria-label','Reply to message from sam');F(v,{messageId:r.message_id});v.addEventListener('click',()=>{clicks++;const k='m'+r.message_id,c=rec[k].content;openBox({sender:'sam',message:{__id:k,__fragments:{},message_id:r.message_id,content:c&&{__id:c.__ref,__typename:rec[c.__ref].__typename}}});s.scrollTop=0});d.append(v)};d.onmouseleave=()=>d.querySelector('svg')?.remove();return d}));mount()}
 // like Instagram: only messages near the visible part exist in the page
 function mount(){const b=s.getBoundingClientRect();for(const d of s.children){const r=d.getBoundingClientRect();if(r.bottom>b.top-500&&r.top<b.bottom+500){if(!d.card.isConnected)d.append(d.card)}else d.card.remove()}}
 draw();let loaded=false,at=Date.now();s.onscroll=()=>{mount();if(!loaded&&s.scrollTop<-300&&Date.now()-at>4000&&s.scrollHeight-s.clientHeight+s.scrollTop<5){loaded=true;older();draw()}};
-box.addEventListener('keydown',e=>{if(e.key!='Enter')return;e.preventDefault();const text=box.innerText.trim();snd.push([reply,text]);if(!text.includes('LOST'))msg('n'+snd.length,'ME',0,{text,r:reply});box.textContent='';q.replaceChildren();reply=null});
-window.snd=snd;window.breakIt=on=>{document.head.querySelector('#bk')?.remove();if(on){const y=document.createElement('style');y.id='bk';y.textContent='.r{pointer-events:none}';document.head.append(y)}};
+box.addEventListener('keydown',e=>{if(e.key!='Enter')return;e.preventDefault();const text=box.innerText.trim();snd.push([reply,text]);sessionStorage.snd=JSON.stringify(snd);if(!text.includes('LOST'))msg('n'+snd.length,'ME',0,{text,r:reply});box.textContent='';q.replaceChildren();reply=null});
+window.snd=snd;window.clicked=()=>clicks;window.breakIt=on=>{broken=on;document.head.querySelector('#bk')?.remove();if(on){const y=document.createElement('style');y.id='bk';y.textContent='.r{pointer-events:none}';document.head.append(y)}};
 window.phone=(id,r)=>{msg(id,'ME',0,{text:'from my phone',r});draw()};
 window.newReel=(id='Z')=>{msg(id,'THEM',0,{code:'AAAAAAAAAA'+id});draw()};
 </script>"""
@@ -222,8 +228,26 @@ async def answer_all():
         await x.send("same for all")
         await until(lambda: asyncio.sleep(0, all(a.w.state["done"].get(i) == "sent" for i in ("A2", "C", "D", "E"))), "all sent", 60)
         assert await a.sent() == [[i, "same for all"] for i in ("A2", "C", "D", "E")], await a.sent()
+        assert await a.ig.evaluate("clicked()") == 1, "only the first one needs scrolling and clicking"
         await until(lambda: pl.evaluate("document.getElementById('bulk').hidden"), "progress goes away")
         assert "Answered 4 of 4." == await pl.inner_text("#note")
+
+
+async def answer_all_long_chat():
+    """The way for long chats: note the reels down, reload, answer without having their messages loaded."""
+    async with app() as a:
+        x, pl, done = All(a), a.pl, a.w.state["done"]
+        a.w.long, a.w.pause = 0, (0.2, 0.3)
+        await x.open(5)
+        loads = int(await a.ig.evaluate("sessionStorage.loads"))
+        await x.send("all of them")
+        await until(lambda: asyncio.sleep(0, all(done.get(i) == "sent" for i in ("A", "A2", "C", "D", "E"))), "all sent", 60)
+        assert await a.sent() == [[i, "all of them"] for i in ("A", "A2", "C", "D", "E")], await a.sent()
+        assert int(await a.ig.evaluate("sessionStorage.loads")) == loads + 1 and await a.ig.evaluate("!loaded && clicked()==1"), "in a fresh chat, without loading the old messages"
+        await a.ig.evaluate("sessionStorage.extra='W';newReel('W')")  # still there after a reload
+        await until(lambda: a.shows("1 to watch"), "a new one")
+        await x.open(1)
+        assert not a.w.short and await a.now() == "W", "opening it again loads the whole chat again"
 
 
 async def answer_all_stops():
@@ -245,8 +269,8 @@ async def answer_all_stops():
 
 
 async def main():
-    # three separate browsers side by side
-    await asyncio.gather(basics(), answer_all(), answer_all_stops())
+    # separate browsers side by side
+    await asyncio.gather(basics(), answer_all(), answer_all_long_chat(), answer_all_stops())
     print("ALL OK")
 
 asyncio.run(main())

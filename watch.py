@@ -31,6 +31,8 @@ class Watcher:
         self.inflight = set()
         self.bulk = None          # one answer for all reels: {"ids": still to do, "sent": n, "total": n}
         self.pause = (0.2, 0.5)   # seconds between those
+        self.long = 150           # from this many loaded messages on, "answer all" works in a freshly loaded chat
+        self.short = False        # the chat page is such a fresh one, its history is not loaded
         self.visit = 0            # goes up whenever a chat is opened or left
         self.lock = asyncio.Lock()  # one thing at a time touches the chat page
         self.key = self.since = None
@@ -155,7 +157,7 @@ class Watcher:
             return
         ids = {i["id"] for i in items}
         self.inflight |= ids
-        self.bulk = {"ids": ids, "sent": 0, "total": len(ids), "why": ""}
+        self.bulk = {"ids": ids, "sent": 0, "total": len(ids), "why": "", "packs": None, "n": 0}
         for i in items:
             self.outbox.put_nowait((i, text, True))
         await self.tell_bulk()
@@ -190,15 +192,20 @@ class Watcher:
     async def guard(self, job):
         try:
             await job
-        except Error as e:
+        except Exception as e:
             if self.player and not self.player.is_closed():
                 print(e, file=sys.stderr)
                 await self.tell("rwFatal", "Something in Instagram's page changed or closed.\nClose this window and start again.")
 
     async def open_chat(self):
         """Be in the right chat with its history loaded, also after someone clicked around in that window."""
-        if await self.on_chat():
+        if await self.on_chat() and not self.short:
             return
+        await self.load_chat()
+        self.complete = await self.rw("loadBack(a)", self.since)
+        self.short = False
+
+    async def load_chat(self):
         await self.ig.goto(f"{IG}/direct/t/{self.key}/", wait_until="domcontentloaded")
         for _ in range(40):
             try:
@@ -209,7 +216,29 @@ class Watcher:
             await asyncio.sleep(0.5)
         else:
             raise Error("chat did not load")
-        self.complete = await self.rw("loadBack(a)", self.since)
+
+    async def quick(self, mid):
+        """For "answer all" in a long chat: get a short chat page ready. Returns what is needed to answer `mid` there, None = the normal way."""
+        b = self.bulk
+        if b["packs"] is None:
+            b["packs"] = {}
+            await self.open_chat()
+            if len(await self.rw("messages()")) >= self.long:
+                for one in await self.rw("unknownKinds(a)", list(b["ids"])):
+                    await self.click_reply(one)
+                    await self.rw("cancel()")
+                b["packs"] = await self.rw("pack(a)", list(b["ids"])) or {}
+        if mid not in b["packs"]:
+            return None
+        if b["n"] % 40 == 0 or not self.short or not await self.on_chat():  # the answers make it longer again
+            self.short = True
+            await self.load_chat()
+            for m in reversed((await self.rw("messages()"))[-6:]):  # one normal click shows where the open reply is kept
+                if not await self.click_reply(m["id"]):
+                    break
+            await self.rw("cancel()")
+        b["n"] += 1
+        return b["packs"][mid]
 
     async def on_chat(self):
         return await self.rw("threadKey()") == self.key and await self.rw("ready() && !!window.__rw.messages()?.length")
@@ -226,7 +255,7 @@ class Watcher:
         self.complete = True
         while True:
             async with self.lock:
-                if not await self.on_chat():
+                if self.short or not await self.on_chat():
                     ticker = asyncio.create_task(self.progress())
                     try:
                         await self.open_chat()
@@ -255,13 +284,18 @@ class Watcher:
             item, text, bulk = await self.outbox.get()
             async with self.lock:
                 for attempt in range(2):  # a reason other than "unsure" means nothing was sent, so trying again is safe
+                    pack = None
                     try:
-                        await self.open_chat()
-                        why = await self.reply(item["id"], text)
+                        pack = await self.quick(item["id"]) if bulk else None
+                        if not pack:
+                            await self.open_chat()
+                        why = await self.reply(item["id"], text, pack)
                     except Error as e:
                         why = str(e).splitlines()[0][:120]
                     if why in (None, "unsure"):
                         break
+                    if bulk:
+                        self.bulk["packs"] = {}  # the quick way does not work, take the normal one from here on
             if why is None:
                 self.finish(item, "sent")
             elif why == "unsure":  # never retry by itself: they would get it twice
@@ -280,14 +314,17 @@ class Watcher:
             self.outbox.task_done()
             await asyncio.sleep(random.uniform(*(self.pause if bulk else (0.8, 2))))
 
-    async def reply(self, mid, text):
-        """Reply to exactly message `mid`. None = sent, 'unsure' = pressed send but not confirmed, else the reason."""
-        ig = self.ig
-        if await self.rw("composerText()"):
-            return "there is already text in the Instagram message box"
-        if await self.rw("replyingTo()"):
-            await self.rw("cancel()")
-        button = None
+    async def opened(self, mid):
+        for _ in range(50):
+            if await self.rw("replyingTo()") == mid:
+                return True
+            await asyncio.sleep(0.06)
+        await self.rw("cancel()")
+        return False
+
+    async def click_reply(self, mid):
+        """Open the reply box like a person: scroll there, hover, click. Needed for the first one, slow in long chats."""
+        ig, button = self.ig, None
         for i in range(10):
             spot = await self.rw("show(a)", mid)
             if not spot:
@@ -305,13 +342,21 @@ class Watcher:
         if not button:
             return "Instagram's Reply button did not show up"
         await self.rw("pressReply(a)", mid)
-        for _ in range(50):
-            if await self.rw("replyingTo()") == mid:
-                break
-            await asyncio.sleep(0.06)
-        else:
-            await self.rw("cancel()")
+        if not await self.opened(mid):
             return "the reply box did not open on the right reel"
+        await self.rw("learnReply()")
+
+    async def reply(self, mid, text, pack=None):
+        """Reply to exactly message `mid`. None = sent, 'unsure' = pressed send but not confirmed, else the reason."""
+        ig = self.ig
+        if await self.rw("composerText()"):
+            return "there is already text in the Instagram message box"
+        if await self.rw("replyingTo()"):
+            await self.rw("cancel()")
+        if not (await self.rw("openReply(a)", {"id": mid, "pack": pack}) and await self.opened(mid)):
+            why = await self.click_reply(mid)
+            if why:
+                return why
         await self.rw("focusComposer()")
         await ig.keyboard.insert_text(text)
         for _ in range(10):
