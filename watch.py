@@ -30,7 +30,7 @@ class Watcher:
         self.outbox = asyncio.Queue()
         self.inflight = set()
         self.bulk = None          # one answer for all reels: {"ids": still to do, "sent": n, "total": n}
-        self.pause = (3, 6)       # seconds between those: many equal messages in a row look like spam
+        self.pause = (0.2, 0.5)   # seconds between those
         self.visit = 0            # goes up whenever a chat is opened or left
         self.lock = asyncio.Lock()  # one thing at a time touches the chat page
         self.key = self.since = None
@@ -295,24 +295,30 @@ class Watcher:
             # hovering makes the Reply button appear; off and on again, the chat may have moved under a still mouse
             await ig.mouse.move(spot["x"], 30)
             await ig.mouse.move(spot["x"] + i % 3, spot["y"])
-            await asyncio.sleep(0.25)
-            button = await self.rw("replyButton(a)", mid)
+            for _ in range(5):
+                await asyncio.sleep(0.06)
+                button = await self.rw("replyButton(a)", mid)
+                if button:
+                    break
             if button:
                 break
         if not button:
             return "Instagram's Reply button did not show up"
         await self.rw("pressReply(a)", mid)
-        for _ in range(12):
+        for _ in range(50):
             if await self.rw("replyingTo()") == mid:
                 break
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.06)
         else:
             await self.rw("cancel()")
             return "the reply box did not open on the right reel"
         await self.rw("focusComposer()")
         await ig.keyboard.insert_text(text)
-        await asyncio.sleep(0.3)
-        ok = (await self.rw("composerText()") or "").split() == text.split() and await self.rw("replyingTo()") == mid
+        for _ in range(10):
+            await asyncio.sleep(0.06)
+            ok = (await self.rw("composerText()") or "").split() == text.split() and await self.rw("replyingTo()") == mid
+            if ok:
+                break
         if not ok or self.dry:
             await self.rw("focusComposer()")
             await ig.keyboard.press("ControlOrMeta+A")
@@ -325,13 +331,13 @@ class Watcher:
         before = await self.rw("replyIds(a)", mid)
         try:
             await ig.keyboard.press("Enter")
-            for _ in range(60):
+            for _ in range(150):
                 got = await self.rw("sent(a.id, a.text, a.before)", {"id": mid, "text": text, "before": before})
                 if got == "sent":
                     return None
                 if got == "failed":
                     return "unsure"
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.1)
         except Error:
             pass
         return "unsure"

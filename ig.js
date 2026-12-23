@@ -95,20 +95,25 @@ window.__rw = window.__rw || (() => {
 
   // Bring one message on screen; returns where to put the mouse.
   // Instagram only keeps messages near the visible part in the page, so walk towards the target.
+  let spot = null; // scroll position of the last one: the chat jumps to the bottom after every answer, the next reel is up there again
   async function show(id) {
     const at = new Map((messages() || []).map((m, i) => [m.id, i]));
     if (!at.has(id)) return null;
-    let box = null, cap = 8000, way = 0;
+    let box = scroller(), cap = 8000, way = 0;
+    if (box && spot !== null && !card(id)) { box.scrollTop = spot; await sleep(150); }
     for (let i = 0; i < 80; i++) {
       const e = card(id);
       if (e) {
         const r = e.getBoundingClientRect();
         const top = Math.max(r.top, 80), bottom = Math.min(r.bottom, innerHeight - 100);
-        if (r.height && bottom - top > 20) return {x: r.left + r.width / 2, y: (top + bottom) / 2};
+        if (r.height && bottom - top > 20) {
+          spot = (scroller() || {scrollTop: null}).scrollTop;
+          return {x: r.left + r.width / 2, y: (top + bottom) / 2};
+        }
         let p = e;
         while (p.parentElement && !p.getBoundingClientRect().height) p = p.parentElement;
         p.scrollIntoView({block: 'center'});
-        await sleep(350);
+        await sleep(150);
         continue;
       }
       box = scroller() || box;
