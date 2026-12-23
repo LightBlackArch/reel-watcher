@@ -10,12 +10,12 @@ html,body{margin:0;height:100%;background:#000;color:#eee;font:18px system-ui,sa
 input,textarea{background:#161616;color:#fff;border:1px solid #444;border-radius:8px;font:inherit}
 input:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid #6af;outline-offset:1px}
 #info{position:fixed;left:20px;top:16px;color:#bbb;font-size:15px;text-shadow:0 0 4px #000}
-#bar{position:fixed;left:0;right:0;bottom:0;padding:8px}
-#answer{display:block;width:100%;min-height:48px;max-height:40vh;padding:11px 16px;line-height:24px;resize:none;field-sizing:content}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:8px;display:flex;gap:8px;align-items:flex-end}
+#answer{display:block;flex:1;min-width:0;min-height:48px;max-height:40vh;padding:11px 16px;line-height:24px;resize:none;field-sizing:content}
 #note{position:fixed;left:50%;bottom:80px;transform:translateX(-50%);padding:10px 16px;border-radius:8px;background:#222;max-width:80vw}
 #note.bad{background:#8b1a1a}
 #msg{position:fixed;inset:0 0 64px 0;display:flex;align-items:center;justify-content:center;font-size:28px;text-align:center;white-space:pre-line;padding:40px}
-#pick{position:fixed;inset:0;overflow:auto;padding:6vh 20px;background:#000}
+#pick{position:fixed;inset:0;overflow:auto;padding:max(6vh,96px) 20px 6vh;background:#000}
 #pick>div{max-width:520px;margin:auto}
 #pick button{display:block;width:100%;text-align:left;padding:14px 16px;margin:8px 0;background:#161616;color:#fff;border:1px solid #333;border-radius:8px;font:inherit;cursor:pointer}
 #pick button:hover{background:#262626}
@@ -24,6 +24,14 @@ input:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px soli
 #note{z-index:5}
 #pick small{color:#999;margin-left:8px}
 #pick label{color:#bbb}#pick #days{width:70px;padding:6px;text-align:center;margin:0 6px}
+#all,#ask button,#bulk button{background:#262626;color:#fff;border:1px solid #444;border-radius:8px;font:inherit;padding:0 16px;height:48px;cursor:pointer}
+#all:hover,#ask button:hover,#bulk button:hover{background:#3a3a3a}
+#ask{background:#161616;color:#eee;border:1px solid #444;border-radius:12px;padding:24px;width:min(520px,90vw)}
+#ask::backdrop{background:#000b}
+#askText{margin:0 0 20px;white-space:pre-line;overflow-wrap:anywhere;max-height:50vh;overflow:auto}
+#ask div{display:flex;gap:8px;justify-content:flex-end}
+#ask #yes.sure{background:#8b1a1a}
+#bulk{position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:5;display:flex;gap:16px;align-items:center;padding:8px 8px 8px 16px;border-radius:12px;background:#222}
 [hidden]{display:none!important}
 </style>
 <div id=stage></div>
@@ -31,8 +39,10 @@ input:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px soli
 <label id=side hidden>speed<input id=speed type=number min=0.25 max=4 step=0.25></label>
 <div id=msg hidden></div>
 <div id=note role=status hidden></div>
-<div id=bar hidden><textarea id=answer rows=1 aria-label="Your answer" placeholder="type your answer, Enter sends it (empty = skip), Shift+Enter = new line, Shift+Up/Down = reel before/after, Space = pause" autocomplete=off></textarea></div>
+<div id=bar hidden><textarea id=answer rows=1 aria-label="Your answer" placeholder="type your answer, Enter sends it (empty = skip), Shift+Enter = new line, Shift+Up/Down = reel before/after, Space = pause" autocomplete=off></textarea><button id=all>Answer all</button></div>
+<dialog id=ask aria-labelledby=askText><p id=askText></p><div><button id=no>Cancel</button><button id=yes></button></div></dialog>
 <div id=pick><div><h1>Whose reels?</h1><label>Unanswered ones from the last<input id=days type=number min=1 max=60>days</label><div id=list>Opening Instagram...</div></div></div>
+<div id=bulk role=status hidden><span id=bulkText></span><button id=bulkStop>Stop</button></div>
 <script>
 const $=i=>document.getElementById(i);
 let queue=[],past=[],how={},drafts={},media={},slide=0,speed=1,loading=true,loaded='Opening the chat...',who='',noteTimer;
@@ -73,20 +83,32 @@ $('answer').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!q||e.repeat)return;const t=$('answer').value.trim();delete drafts[q.id];if(t||!how[q.id]){how[q.id]=t?'answered':'skipped';pyAnswer(q,t)}next();if(!cur())pick(`That was the last one from ${who}.`)}
   else if(!$('answer').value&&(e.key==='ArrowRight'||e.key==='ArrowLeft')&&q&&media[q.id])Promise.resolve(media[q.id]).then(m=>{if(!m.slides||cur()!==q)return;const n=slide+(e.key==='ArrowRight'?1:-1);if(n>=0&&n<m.slides.length){slide=n;render()}});
 });
+// the same answer to every open reel of this chat, asked twice
+let ask=null;
+$('all').onclick=()=>{const text=$('answer').value.trim(),items=[...past,...queue].filter(q=>!how[q.id]);
+  if(!text||!items.length){note(text?'Nothing left to answer.':'Type the answer first, then press Answer all.');$('answer').focus();return}
+  ask={text,items,sure:false};$('askText').textContent=`Send this to all ${items.length} open reels from ${who}?\n\n"${text}"`;
+  $('yes').textContent='Yes';$('yes').className='';$('ask').showModal();$('no').focus()};
+$('yes').onclick=e=>{if(e.detail>1){$('no').focus();return} // a double click must not answer both questions, nor leave Enter on Send
+  if(!ask.sure){ask.sure=true;$('askText').textContent=`Really sure? ${who} gets this ${ask.items.length} times, one reply per reel.\n\n"${ask.text}"`;$('yes').textContent=`Send ${ask.items.length}`;$('yes').className='sure';$('no').focus();return}
+  $('ask').close();pyAll(ask.items.filter(q=>!how[q.id]),ask.text);pick()};
+$('no').onclick=()=>$('ask').close();
+$('ask').addEventListener('close',()=>$('answer').focus());
+$('bulkStop').onclick=()=>pyStopAll();
 $('speed').addEventListener('input',()=>{if(+$('speed').value>=.25){setSpeed($('speed').value);pySet('speed',speed)}});
 $('speed').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();$('answer').focus()}});
 $('speed').addEventListener('change',()=>{$('speed').value=speed});
 function toggle(){const v=document.querySelector('#stage video:not(.next)');if(v)v.paused?v.play():v.pause()}
 $('stage').addEventListener('click',()=>{toggle();$('answer').focus()});
 // Space pauses as long as nothing is typed yet
-document.addEventListener('keydown',e=>{if(e.key===' '&&!e.isComposing&&$('pick').hidden&&e.target!==$('speed')&&!$('answer').value){e.preventDefault();if(!e.repeat)toggle()}});
+document.addEventListener('keydown',e=>{if(e.key===' '&&!e.isComposing&&!$('ask').open&&$('pick').hidden&&e.target!==$('speed')&&!$('answer').value){e.preventDefault();if(!e.repeat)toggle()}});
 // called from watch.py
 const day=t=>new Date(t).toLocaleString([], {weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 window.rwLoading=t=>{if(!loading)return;loaded='Looking through the chat...'+(t?`\nback to ${day(t)}`:'');if(!cur())render()};
 function pick(why){pyStop();queue=[];past=[];$('stage').replaceChildren();$('pick').hidden=false;$('list').textContent='';shown='';if(why)note(why);pyFriends().then(showList)}
 setInterval(()=>{if(!$('pick').hidden&&ready)pyFriends().then(showList)},4000);
 $('days').addEventListener('change',()=>pySet('days',Math.min(60,Math.max(1,+$('days').value||3))).then(pyFriends).then(showList));
-document.addEventListener('keydown',e=>{if(e.shiftKey&&(e.key==='ArrowUp'||e.key==='ArrowDown')&&$('pick').hidden){e.preventDefault();go(e.key==='ArrowUp')}
+document.addEventListener('keydown',e=>{if($('ask').open)return;if(e.shiftKey&&(e.key==='ArrowUp'||e.key==='ArrowDown')&&$('pick').hidden){e.preventDefault();go(e.key==='ArrowUp')}
   if(e.key==='Escape'&&e.target!==$('speed')&&$('pick').hidden)pick()});
 window.rwFriends=(list,cfg)=>{$('days').value=cfg.days;$('speed').value=cfg.speed;setSpeed(cfg.speed);ready=true;showList(list)};
 let ready=false,shown='';
@@ -98,5 +120,6 @@ window.rwFailed=(q,text,why)=>{if(!$('pick').hidden||loading){note(`Not sent: "$
 // answered somewhere else (phone): no need to show those anymore
 window.rwGone=ids=>{for(const i of ids)how[i]='answered';const q=cur();queue=queue.filter(x=>x===q||!ids.includes(x.id));document.querySelector('.next')?.remove();if(q)render()};
 window.rwNote=note;
+window.rwBulk=(sent,total,busy,why)=>{$('bulk').hidden=!busy;$('bulkText').textContent=`Answering all: ${sent} of ${total} sent. Keep this window open.`;if(!busy&&(sent===total||$('note').hidden||$('note').className!=='bad'))note(`Answered ${sent} of ${total}.`+(sent<total?` The others are still open${why?` (${why})`:''}.`:''),sent<total)};
 window.rwFatal=t=>{$('pick').hidden=true;$('msg').hidden=false;$('msg').textContent=t};
 </script>

@@ -22,6 +22,10 @@ powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Lig
 
 That's all. It opens by itself, you log in to Instagram once, and from then on it's in your apps as **Reel Watcher**. To update, paste the same line again.
 
+## Answer all at once
+
+Type your answer and press **Answer all**. It asks you twice, then sends that text as a reply to every open reel of that friend (reels you skipped are left out). It takes about 5 to 10 seconds per reel, because many equal messages at once look like spam to Instagram. **Stop** or closing the window ends it, and whatever wasn't sent stays open. If Instagram doesn't confirm one, it stops by itself.
+
 ## Keys
 
 | Key | Does |

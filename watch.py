@@ -29,6 +29,9 @@ class Watcher:
         self.given = set()        # reels already handed to the player this run
         self.outbox = asyncio.Queue()
         self.inflight = set()
+        self.bulk = None          # one answer for all reels: {"ids": still to do, "sent": n, "total": n}
+        self.pause = (3, 6)       # seconds between those: many equal messages in a row look like spam
+        self.visit = 0            # goes up whenever a chat is opened or left
         self.lock = asyncio.Lock()  # one thing at a time touches the chat page
         self.key = self.since = None
         self.feeding = self.sending = None
@@ -81,7 +84,7 @@ class Watcher:
             await cdp.send("Target.createTarget", {"url": "about:blank", "newWindow": True})
         self.player = p = await info.value
         for name, fn in {"pyMedia": self.media, "pyAnswer": self.answer, "pySet": self.set, "pyStart": self.start,
-                         "pyStop": self.stop, "pyFriends": self.friends}.items():
+                         "pyStop": self.stop, "pyFriends": self.friends, "pyAll": self.answer_all, "pyStopAll": self.stop_all}.items():
             await p.expose_function(name, fn)
         await p.goto(PLAYER)
         cdp = await self.ctx.new_cdp_session(p)
@@ -104,8 +107,11 @@ class Watcher:
     async def start(self, key, days):
         await self.set("days", days)
         await self.stop()
+        visit = self.visit
         if self.sending:
             await self.outbox.join()  # finish the last friend's answers before leaving that chat
+        if visit != self.visit:
+            return  # went back or picked someone else while waiting
         self.key, self.since = str(key), (time.time() - days * 86400) * 1000
         self.given = set()
         self.feeding = asyncio.create_task(self.guard(self.feed()))
@@ -113,6 +119,7 @@ class Watcher:
             self.sending = asyncio.create_task(self.guard(self.sender()))
 
     async def stop(self):
+        self.visit += 1
         if self.feeding:
             self.feeding.cancel()
             self.feeding = None
@@ -137,9 +144,43 @@ class Watcher:
             self.state["drafts"][item["id"]] = text  # survives closing the window too early
             self.inflight.add(item["id"])
             self.save()
-            await self.outbox.put((item, text))
+            await self.outbox.put((item, text, False))
         else:
             self.finish(item, "skipped")
+
+    async def answer_all(self, items, text):
+        """The same answer as a reply to each of these reels. Not kept as drafts: what is not sent is simply still open."""
+        items = [i for i in items if i["id"] not in self.state["done"] and i["id"] not in self.inflight]
+        if not items or not text:
+            return
+        ids = {i["id"] for i in items}
+        self.inflight |= ids
+        self.bulk = {"ids": ids, "sent": 0, "total": len(ids), "why": ""}
+        for i in items:
+            self.outbox.put_nowait((i, text, True))
+        await self.tell_bulk()
+
+    async def tell_bulk(self):
+        await self.tell("rwBulk", self.bulk["sent"], self.bulk["total"], bool(self.bulk["ids"]), self.bulk["why"])
+
+    def drop_bulk(self):
+        """Forget the "answer all" replies that are not being sent yet."""
+        jobs = []
+        while not self.outbox.empty():
+            jobs.append(self.outbox.get_nowait())
+        for job in jobs:
+            if job[2]:
+                self.inflight.discard(job[0]["id"])
+                self.bulk["ids"].discard(job[0]["id"])
+            else:
+                self.outbox.put_nowait(job)
+        for _ in jobs:  # after putting back, so nobody waiting for an empty outbox wakes up too early
+            self.outbox.task_done()
+
+    async def stop_all(self):
+        if self.bulk:
+            self.drop_bulk()
+            await self.tell_bulk()
 
     def finish(self, item, how):
         self.state["done"][item["id"]] = how
@@ -211,7 +252,7 @@ class Watcher:
 
     async def sender(self):
         while True:
-            item, text = await self.outbox.get()
+            item, text, bulk = await self.outbox.get()
             async with self.lock:
                 for attempt in range(2):  # a reason other than "unsure" means nothing was sent, so trying again is safe
                     try:
@@ -226,11 +267,18 @@ class Watcher:
             elif why == "unsure":  # never retry by itself: they would get it twice
                 self.finish(item, "unsure")
                 await self.tell("rwNote", f'Could not confirm "{text[:40]}" arrived. Check the chat.', True)
-            else:
+                if bulk:
+                    self.drop_bulk()  # maybe Instagram is blocking: do not keep firing
+            elif not bulk:
                 await self.tell("rwFailed", item, text, why)
             self.inflight.discard(item["id"])
+            if bulk:
+                self.bulk["ids"].discard(item["id"])
+                self.bulk["sent"] += why is None
+                self.bulk["why"] = why or self.bulk["why"]
+                await self.tell_bulk()
             self.outbox.task_done()
-            await asyncio.sleep(random.uniform(0.8, 2))
+            await asyncio.sleep(random.uniform(*(self.pause if bulk else (0.8, 2))))
 
     async def reply(self, mid, text):
         """Reply to exactly message `mid`. None = sent, 'unsure' = pressed send but not confirmed, else the reason."""
@@ -291,6 +339,7 @@ class Watcher:
     async def run(self):
         await self.open()
         await self.player.wait_for_event("close", timeout=0)
+        self.drop_bulk()  # closing the window stops "answer all"
         if self.inflight and not self.ig.is_closed():
             try:  # finish the last answers out of sight; what does not make it comes back next time, text included
                 cdp = await self.ctx.new_cdp_session(self.ig)

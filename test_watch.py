@@ -4,8 +4,9 @@
 # dependencies = ["playwright>=1.50"]
 # ///
 """Runs the real watcher against a fake Instagram chat (nothing touches instagram.com)."""
-import asyncio, json, sys, tempfile
+import asyncio, contextlib, json, sys, tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from playwright.async_api import async_playwright
 import watch
 
@@ -44,7 +45,9 @@ async def until(fn, what, secs=20):
     raise AssertionError(what)
 
 
-async def main():
+@contextlib.asynccontextmanager
+async def app():
+    """The real watcher on its own fresh fake chat."""
     tmp = Path(tempfile.mkdtemp())
     clip = Path(__file__).with_name("test_clip.mp4")
     async with async_playwright() as p:
@@ -77,8 +80,16 @@ async def main():
         pl, ig = w.player, w.ig
         sent = lambda: ig.evaluate("window.snd")
         now = lambda: pl.evaluate("cur()?.id")
+        listed = lambda: pl.evaluate("!document.getElementById('pick').hidden && document.getElementById('list').innerText.replace(/\\s+/g,' ')")
+        async def shows(text): return text in (await listed() or "")
         playing = lambda: pl.evaluate("(()=>{const v=document.querySelector('#stage video:not(.next)');return !!v&&!v.paused&&v.currentTime>0&&!v.muted})()")
+        yield SimpleNamespace(**locals())
+        await ctx.close()
 
+
+async def basics():
+    async with app() as a:
+        w, run, pl, ig, tmp, ctx, sent, now, playing, shows, listed = a.w, a.run, a.pl, a.ig, a.tmp, a.ctx, a.sent, a.now, a.playing, a.shows, a.listed
         await pl.locator("#list button").first.wait_for()
         assert await pl.locator("#list button").all_text_contents() == ["Samsam3+ to watch"], "only 1:1 chats, with what is waiting"
         await pl.locator("#list button").first.click()
@@ -146,8 +157,6 @@ async def main():
         assert (await sent())[2:] == [["D", "try me"]]
 
         await ig.evaluate("newReel()")
-        listed = lambda: pl.evaluate("!document.getElementById('pick').hidden && document.getElementById('list').innerText.replace(/\\s+/g,' ')")
-        async def shows(text): return text in (await listed() or "")
         await until(lambda: shows("1 to watch"), "after the last reel: back to the list, which shows the new one")
         await pl.locator("#list button").first.click()
         await until(lambda: pl.evaluate("cur()?.id=='Z'"), "new reel plays")
@@ -172,7 +181,72 @@ async def main():
         await pl.close(); await asyncio.wait_for(run, 20)
         saved = json.loads((tmp / "state.json").read_text())
         assert saved["speed"] == 1.5 and saved["done"] == {"A": "sent", "A2": "sent", "C": "skipped", "E": "skipped", "D": "sent", "Z": "unsure"}, saved
-        await ctx.close()
+
+
+class All:
+    """Answer all, on the five open reels of the fake chat."""
+    def __init__(self, a):
+        self.a, self.pl = a, a.pl
+        a.w.pause = (2, 2)
+
+    async def open(self, n):
+        await self.pl.locator("#list button").first.click()
+        await until(lambda: self.pl.evaluate("n=>queue.length==n", n), "the reels load", 40)
+
+    asked = lambda self: self.pl.evaluate("document.getElementById('ask').open")
+
+    async def send(self, text):
+        await self.pl.fill("#answer", text)
+        await self.pl.click("#all"); await self.pl.click("#yes"); await asyncio.sleep(0.6); await self.pl.click("#yes")
+
+
+async def answer_all():
+    async with app() as a:
+        x, pl = All(a), a.pl
+        await x.open(5)
+        await pl.click("#all")
+        assert not await x.asked(), "nothing typed: nothing to ask"
+        await pl.keyboard.press("Enter")  # skips A
+        assert await a.now() == "A2"
+        await pl.keyboard.press("Shift+ArrowDown")  # only looked past, so still open
+        await pl.fill("#answer", "same for all"); await pl.click("#all")
+        assert await x.asked() and "all 4 open reels" in await pl.inner_text("#askText")
+        await pl.keyboard.press("Escape")
+        assert not await x.asked() and await a.now() == "C" and await pl.input_value("#answer") == "same for all", "Esc only cancels"
+        await pl.click("#all"); await pl.dblclick("#yes")
+        assert await x.asked() and await pl.inner_text("#yes") == "Send 4", "a double click answers only the first question"
+        await pl.keyboard.press("Enter")
+        assert not await x.asked(), "Enter alone cancels"
+        await asyncio.sleep(1)
+        assert not await a.sent() and not a.w.inflight and await a.now() == "C", ("nothing sent before the second yes", await a.sent(), a.w.inflight, await a.now())
+        await x.send("same for all")
+        await until(lambda: asyncio.sleep(0, all(a.w.state["done"].get(i) == "sent" for i in ("A2", "C", "D", "E"))), "all sent", 60)
+        assert await a.sent() == [[i, "same for all"] for i in ("A2", "C", "D", "E")], await a.sent()
+        await until(lambda: pl.evaluate("document.getElementById('bulk').hidden"), "progress goes away")
+        assert "Answered 4 of 4." == await pl.inner_text("#note")
+
+
+async def answer_all_stops():
+    async with app() as a:
+        x, pl, done = All(a), a.pl, a.w.state["done"]
+        await x.open(5)
+        await x.send("stop me")
+        await until(lambda: asyncio.sleep(0, done.get("A") == "sent"), "first one sent")
+        await pl.click("#bulkStop"); await asyncio.sleep(3)
+        assert await a.sent() == [["A", "stop me"]] and not a.w.inflight, "Stop stops the rest"
+        await until(lambda: a.shows("4 to watch"), "and they are still open")
+        await x.open(4)
+        assert await pl.input_value("#answer") == "", "without the stopped text"
+        await x.send("LOST")
+        await until(lambda: asyncio.sleep(0, done.get("A2") == "unsure"), "not confirmed", 40)
+        await asyncio.sleep(3)
+        assert len(await a.sent()) == 2 and "C" not in done, "one unconfirmed answer stops the rest"
+        await until(lambda: a.shows("3 to watch"), "the others are still open")
+
+
+async def main():
+    # three separate browsers side by side
+    await asyncio.gather(basics(), answer_all(), answer_all_stops())
     print("ALL OK")
 
 asyncio.run(main())
